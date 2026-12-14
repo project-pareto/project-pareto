@@ -477,6 +477,7 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
             "FlowbackRates",
             "CompletionsPadOutsideSystem",
             "PadOffloadingCapacity",
+            "CompletionsPadStorage",
         },
         requires_at_least_one=[
             [
@@ -524,7 +525,6 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
             "InitialDisposalCapacity",
             "DisposalOperationalCost",
             "DisposalOperatingCapacity",
-            "CompletionsPadStorage",
         },
         requires_at_least_one=[["NKA", "SKA", "RKA", "PKT", "CKT", "SKT", "RKT"]],
     )
@@ -725,6 +725,8 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
             return name in df_sets and len(df_sets[name]) > 0
 
         def _describe_role(name):
+            only_remaining = []
+            general_roles = []
             for label, group in (
                 ("water source", set_list_require_at_least_one[0]),
                 ("water sink", set_list_require_at_least_one[1]),
@@ -732,13 +734,18 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
                 if name in group:
                     others = [s for s in group if s != name and _set_is_nonempty(s)]
                     if not others:
-                        return (
+                        only_remaining.append(
                             f"the scenario's only remaining {label}: it must "
                             "list at least one facility, or another set in the "
                             f"same group ({', '.join(s for s in group if s != name)}) "
                             "must be filled instead"
                         )
-                    return f"a {label} set"
+                    else:
+                        general_roles.append(label)
+            if only_remaining:
+                return "; ".join(only_remaining)
+            if general_roles:
+                return f"a {' and '.join(general_roles)} set"
             return None
 
         refs_by_set = {
@@ -760,13 +767,24 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
                     f"the following Parameters: {refs_by_set[set_name]}"
                 )
             else:
-                old_style_head = (
-                    f'Essential data is incomplete. The "{set_name}" Set tab is '
-                    "present but contains no facility names, while parameter "
-                    f"data for {set_name} is given. Please list the facility "
-                    f'names in the "{set_name}" tab, or remove the following '
-                    f"Parameters: {refs_by_set[set_name]}"
-                )
+                role_desc = _describe_role(set_name)
+                if role_desc and "only remaining" in role_desc:
+                    old_style_head = (
+                        f'Essential data is incomplete. The "{set_name}" Set tab is '
+                        "present but contains no facility names, while parameter "
+                        f"data for {set_name} is given ({refs_by_set[set_name]}). "
+                        f'Because "{set_name}" is {role_desc.split(":")[0]}, please '
+                        f'list at least one facility in "{set_name}" or populate '
+                        "another set in that group."
+                    )
+                else:
+                    old_style_head = (
+                        f'Essential data is incomplete. The "{set_name}" Set tab is '
+                        "present but contains no facility names, while parameter "
+                        f"data for {set_name} is given. Please list the facility "
+                        f'names in the "{set_name}" tab, or remove the following '
+                        f"Parameters: {refs_by_set[set_name]}"
+                    )
             old_style_head += "\n\n"
 
         findings_lines_list = []
@@ -794,11 +812,10 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
             "errors such as \"Index '('CP01', 'N08')' is not valid for "
             "indexed component 'p_CNA'\".\n"
             + findings_lines
-            + "\n\nNote: a tab listed as deleted was removed from the workbook "
-            "(or its name is not a valid PARETO set tab name); a tab listed as "
-            "present but empty had its rows deleted or its contents cleared. A "
-            "sheet that exists but fails to parse is reported by the 'Data "
-            "loading failed' warning and does not trigger this error."
+            + "\n\nNote: a tab listed as missing may have been deleted or renamed. "
+            "A tab listed as empty may have no rows or may have failed to parse. "
+            "Check 'Data loading failed' warnings for parsing errors before "
+            "editing or deleting any referencing parameter tabs."
             "\n\n" + "-" * 60 + "\n"
             "To fix, either:\n"
             "  - restore the deleted set tabs from the PARETO input template "
@@ -947,9 +964,9 @@ def model_infeasibility_detection(strategic_model):
         error_message = ", ".join(capacity_feasibility_message)
         print("-" * 60)
         print(
-            "To fix: increase system capacity for the affected periods (e.g. "
-            "InitialDisposalCapacity, InitialStorageCapacity, ReuseCapacity, or "
-            "pipeline capacity) or reduce produced water (PadRates) in those periods."
+            "To fix: increase sink capacity for the affected periods (e.g. "
+            "InitialDisposalCapacity, InitialStorageCapacity, or ReuseCapacity) "
+            "or reduce produced water (PadRates or FlowbackRates) in those periods."
         )
         print(
             "Note: this check is aggregate only; passing it does not guarantee the "
@@ -1036,9 +1053,11 @@ def model_infeasibility_detection(strategic_model):
             error_message = ", ".join(str(tp) for tp in demand_feasibility_message)
             print("-" * 60)
             print(
-                "To fix: increase supply or storage for the affected periods "
-                "(e.g. PadRates, ExtWaterSourcingAvailability, InitialStorageCapacity) "
-                "or reduce CompletionsDemand in those periods."
+                "To fix: increase supply (PadRates, FlowbackRates, or "
+                "ExtWaterSourcingAvailability), increase available initial stored "
+                "water (InitialStorageLevel), or reduce CompletionsDemand. "
+                "Increase storage capacity only if surplus from earlier periods "
+                "was lost to the capacity limit."
             )
             print(
                 "Note: this check stops at the first deficient period, so later "
@@ -1140,6 +1159,48 @@ def _check_optional_data(
     # are not in required_parameters_with_option, but their entries index over
     # the set and crash the build the same way when it is missing or emptied.
 
+    shared_or_external_param_domains = {
+        "PadWaterQuality": (0, ("ProductionPads", "CompletionsPads")),
+        "PadRates": (0, ("ProductionPads", "CompletionsPads")),
+        "CompletionsDemand": (0, ("ProductionPads", "CompletionsPads")),
+        "FlowbackRates": (0, ("ProductionPads", "CompletionsPads")),
+        "PadOffloadingCapacity": (0, ("ProductionPads", "CompletionsPads")),
+        "DesalinationTechnologies": None,
+        "PipelineExpansionLeadTime_Dist": None,
+    }
+    # Tabs shared across multiple _check_optional_data calls even when empty/present
+    multi_owner_tabs = {
+        "PadWaterQuality",
+        "DesalinationTechnologies",
+        "PipelineExpansionLeadTime_Dist",
+    }
+
+    def _set_members(set_name):
+        vals = df_sets.get(set_name)
+        if vals is None:
+            return set()
+        if isinstance(vals, dict):
+            return set(vals.keys())
+        if hasattr(vals, "empty"):
+            if vals.empty:
+                return set()
+            if hasattr(vals, "columns"):
+                return set(vals.iloc[:, 0].dropna())
+            return set(vals.dropna())
+        return set(vals)
+
+    def _param_keys(tab):
+        data = df_parameters.get(tab)
+        if data is None:
+            return []
+        if isinstance(data, dict):
+            return list(data.keys())
+        if hasattr(data, "empty"):
+            if data.empty:
+                return []
+            return list(data.index)
+        return list(data)
+
     def _tab_has_entries(tab):
         data = df_parameters.get(tab)
         if data is None:
@@ -1147,6 +1208,25 @@ def _check_optional_data(
         if hasattr(data, "empty"):
             return not data.empty
         return len(data) > 0
+
+    def _tab_references_optional_set(tab, set_is_missing=False):
+        if tab in shared_or_external_param_domains:
+            spec = shared_or_external_param_domains[tab]
+            if spec is None:
+                return False
+            pos, valid_sets = spec
+            if not _tab_has_entries(tab):
+                return (
+                    False if (not set_is_missing or tab in multi_owner_tabs) else True
+                )
+            allowed_members = set().union(
+                *(_set_members(s) for s in valid_sets if s != optional_set_name)
+            )
+            return any(
+                (k[pos] if isinstance(k, tuple) else k) not in allowed_members
+                for k in _param_keys(tab)
+            )
+        return True if set_is_missing else _tab_has_entries(tab)
 
     def _nonempty_arc_tabs():
         return sorted(
@@ -1165,14 +1245,18 @@ def _check_optional_data(
     # still depends on it: dependent parameter tabs included, or non-empty arc
     # tabs referencing it.
 
-    if optional_set_name not in df_sets and (
-        len(_input_parameters_dependent_on_optional_set) > 0 or _nonempty_arc_tabs()
-    ):
+    missing_set_tabs = (
+        sorted(
+            tab
+            for tab in _input_parameters_dependent_on_optional_set
+            if _tab_references_optional_set(tab, set_is_missing=True)
+        )
+        + _nonempty_arc_tabs()
+    )
+    if optional_set_name not in df_sets and missing_set_tabs:
         # We construct a tabs set that is based on the input parameters dependent on the optional set
         # and the network-connection tabs
-        tabs = (
-            sorted(_input_parameters_dependent_on_optional_set) + _nonempty_arc_tabs()
-        )
+        tabs = missing_set_tabs
         if set_findings is None:
             raise MissingDataError(
                 f"Essential data is incomplete: the workbook contains parameter or "
@@ -1214,7 +1298,7 @@ def _check_optional_data(
             sorted(
                 tab
                 for tab in _input_parameters_dependent_on_optional_set
-                if _tab_has_entries(tab)
+                if _tab_references_optional_set(tab, set_is_missing=False)
             )
             + _nonempty_arc_tabs()
         )
@@ -1231,8 +1315,10 @@ def _check_optional_data(
                     "internal error such as \"Index '('CP01', 'N08')' is not "
                     "valid for indexed component 'p_CNA'\"."
                     "\n\nNote: this is different from the tab being missing "
-                    "entirely: here the tab exists, but its rows were deleted "
-                    "or its contents were cleared."
+                    "entirely: here the tab exists, but it may have no rows or may "
+                    "have failed to parse. Check 'Data loading failed' warnings for "
+                    "parsing errors before editing or deleting any referencing "
+                    "parameter tabs."
                     "\n\n" + "-" * 60 + "\n"
                     "To fix, either:\n"
                     f"  - list the {optional_set_name} facility names in the "

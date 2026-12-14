@@ -2969,13 +2969,23 @@ def is_feasible(model, bound_tol=1e-3, cons_tol=1e-3):
         ctype=Constraint, active=True, descend_into=True
     ):
         body_value = value(con.body, exception=False)
-        if _check_infeasible(con, body_value, cons_tol):
-            print(
-                f"Result feasibility problem: constraint {con} is not satisfied "
-                f"(value {body_value}, bounds [{con.lower}, {con.upper}]), so the "
-                "solution should not be trusted. To fix: check the inputs that "
-                "feed this constraint, then re-solve the model."
-            )
+        infeasible = _check_infeasible(con, body_value, cons_tol)
+        if infeasible:
+            if infeasible & 4:
+                print(
+                    f"Result feasibility problem: constraint {con} could not be "
+                    f"evaluated (value {body_value}, bounds [{con.lower}, {con.upper}]), "
+                    "so feasibility could not be confirmed. To fix: check the "
+                    "solver termination condition and ensure a valid solution was "
+                    "loaded into the model."
+                )
+            else:
+                print(
+                    f"Result feasibility problem: constraint {con} is not satisfied "
+                    f"(value {body_value}, bounds [{con.lower}, {con.upper}]), so the "
+                    "solution should not be trusted. To fix: check the inputs that "
+                    "feed this constraint, then re-solve the model."
+                )
             return False
     print("All tests passed!")
     return True
