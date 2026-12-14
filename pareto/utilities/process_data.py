@@ -744,13 +744,14 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
                         general_roles.append(label)
             if only_remaining:
                 return "; ".join(only_remaining)
-            if general_roles:
-                return f"a {' and '.join(general_roles)} set"
-            return None
+            return f"a {' and '.join(general_roles)} set" if general_roles else None
 
         refs_by_set = {
             set_name: ", ".join(sorted(info["tabs"]))
             for set_name, info in findings_by_set.items()
+        }
+        roles_by_set = {
+            set_name: _describe_role(set_name) for set_name in findings_by_set
         }
 
         # One finding: lead with the plain per-set sentence (referencing tabs
@@ -759,6 +760,7 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
         old_style_head = ""
         if len(findings_by_set) == 1:
             set_name, info = next(iter(findings_by_set.items()))
+            role_desc = roles_by_set[set_name]
             if info["kind"] == "missing":
                 old_style_head = (
                     f"Essential data is incomplete. Parameter data for {set_name} "
@@ -767,9 +769,8 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
                     f"the following Parameters: {refs_by_set[set_name]}"
                 )
             else:
-                role_desc = _describe_role(set_name)
-                if role_desc and "only remaining" in role_desc:
-                    old_style_head = (
+                old_style_head = (
+                    (
                         f'Essential data is incomplete. The "{set_name}" Set tab is '
                         "present but contains no facility names, while parameter "
                         f"data for {set_name} is given ({refs_by_set[set_name]}). "
@@ -777,19 +778,20 @@ def check_required_data(df_sets, df_parameters, config, model_type="strategic"):
                         f'list at least one facility in "{set_name}" or populate '
                         "another set in that group."
                     )
-                else:
-                    old_style_head = (
+                    if (role_desc and "only remaining" in role_desc)
+                    else (
                         f'Essential data is incomplete. The "{set_name}" Set tab is '
                         "present but contains no facility names, while parameter "
                         f"data for {set_name} is given. Please list the facility "
                         f'names in the "{set_name}" tab, or remove the following '
                         f"Parameters: {refs_by_set[set_name]}"
                     )
+                )
             old_style_head += "\n\n"
 
         findings_lines_list = []
         for set_name, info in findings_by_set.items():
-            role = _describe_role(set_name)
+            role = roles_by_set[set_name]
             kind_text = (
                 "tab deleted or renamed"
                 if info["kind"] == "missing"
@@ -1097,7 +1099,8 @@ def _check_optional_data(
     required_sets_with_option,  # []
     required_parameters_with_option,  # ["BeneficialReuseCost","BeneficialReuseCredit"]
     requires_at_least_one=[],  # ["ROA", "SOA", "NOA", "ROT", "SOT"]
-    set_findings=None,
+    *,
+    set_findings,
 ):
     # create set object for df_sets and df_parameters for simpler list comparison
     _df_sets_set = set(df_sets)
@@ -1177,37 +1180,30 @@ def _check_optional_data(
 
     def _set_members(set_name):
         vals = df_sets.get(set_name)
-        if vals is None:
-            return set()
-        if isinstance(vals, dict):
-            return set(vals.keys())
-        if hasattr(vals, "empty"):
-            if vals.empty:
-                return set()
-            if hasattr(vals, "columns"):
-                return set(vals.iloc[:, 0].dropna())
-            return set(vals.dropna())
-        return set(vals)
+        vals = (
+            (vals.iloc[:, 0] if len(vals.columns) > 0 else [])
+            if hasattr(vals, "columns")
+            else vals
+        )
+        return (
+            set()
+            if vals is None
+            else set(vals.dropna() if hasattr(vals, "dropna") else vals)
+        )
 
     def _param_keys(tab):
         data = df_parameters.get(tab)
-        if data is None:
-            return []
-        if isinstance(data, dict):
-            return list(data.keys())
-        if hasattr(data, "empty"):
-            if data.empty:
-                return []
-            return list(data.index)
-        return list(data)
+        return (
+            [] if data is None else list(data.index if hasattr(data, "empty") else data)
+        )
 
     def _tab_has_entries(tab):
         data = df_parameters.get(tab)
-        if data is None:
-            return False
-        if hasattr(data, "empty"):
-            return not data.empty
-        return len(data) > 0
+        return (
+            False
+            if data is None
+            else (not data.empty if hasattr(data, "empty") else len(data) > 0)
+        )
 
     def _tab_references_optional_set(tab, set_is_missing=False):
         if tab in shared_or_external_param_domains:
@@ -1254,32 +1250,7 @@ def _check_optional_data(
         + _nonempty_arc_tabs()
     )
     if optional_set_name not in df_sets and missing_set_tabs:
-        # We construct a tabs set that is based on the input parameters dependent on the optional set
-        # and the network-connection tabs
-        tabs = missing_set_tabs
-        if set_findings is None:
-            raise MissingDataError(
-                f"Essential data is incomplete: the workbook contains parameter or "
-                f"network-connection tabs referencing "
-                f"'{optional_set_name}' ({', '.join(tabs)}), but the "
-                f'"{optional_set_name}" set tab itself was not found in the workbook. '
-                f"Without that set, the model has no {optional_set_name} facilities and "
-                "the parameter tabs cannot be used."
-                f"\n\nNote: reaching this error means the '{optional_set_name}' tab is not "
-                "present in the workbook at all (or its name is not a valid PARETO set "
-                "tab name). A sheet that exists but fails to parse is reported by the "
-                "'Data loading failed' warning and does not trigger this error."
-                f"\n\nIf the tab was renamed or misspelled, scroll up for the warning "
-                "starting with 'Invalid PARETO input': it lists tab names that are not "
-                "standard PARETO inputs."
-                f"\n\n" + "-" * 60 + "\n"
-                "To fix, either:\n"
-                f"  - restore the '{optional_set_name}' tab from the PARETO input template "
-                "(a set tab needs its header row), or\n"
-                f"  - if {optional_set_name} facilities are not part of this scenario, "
-                "delete the dependent parameter tabs listed above."
-            )
-        set_findings.append((optional_set_name, "missing", tabs))
+        set_findings.append((optional_set_name, "missing", missing_set_tabs))
 
     # If the optional set is present but contains no facility names, while
     # parameter or arc tabs that reference it still contain entries, the model
@@ -1303,33 +1274,6 @@ def _check_optional_data(
             + _nonempty_arc_tabs()
         )
         if referencing_tabs:
-            if set_findings is None:
-                raise MissingDataError(
-                    f"Essential data is incomplete: the '{optional_set_name}' "
-                    "tab is present but contains no facility names, while "
-                    "parameter tabs that reference "
-                    f"{optional_set_name} facilities still contain "
-                    f"entries: {', '.join(referencing_tabs)}. The model would "
-                    f"be built with zero {optional_set_name} facilities, so "
-                    "every referencing entry is invalid; this surfaces as an "
-                    "internal error such as \"Index '('CP01', 'N08')' is not "
-                    "valid for indexed component 'p_CNA'\"."
-                    "\n\nNote: this is different from the tab being missing "
-                    "entirely: here the tab exists, but it may have no rows or may "
-                    "have failed to parse. Check 'Data loading failed' warnings for "
-                    "parsing errors before editing or deleting any referencing "
-                    "parameter tabs."
-                    "\n\n" + "-" * 60 + "\n"
-                    "To fix, either:\n"
-                    f"  - list the {optional_set_name} facility names in the "
-                    f"'{optional_set_name}' tab (one row per facility below "
-                    "the header row), or\n"
-                    f"  - if {optional_set_name} facilities are not part of "
-                    "this scenario, also empty or delete the parameter tabs "
-                    "listed above, or\n"
-                    f"  - restore the '{optional_set_name}' tab from the "
-                    "PARETO input template."
-                )
             set_findings.append((optional_set_name, "empty", referencing_tabs))
     return (df_sets, df_parameters)
 
